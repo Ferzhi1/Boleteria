@@ -1,0 +1,49 @@
+# .NET / Visual Studio / Rider / VS Code
+bin/
+obj/
+out/
+publish/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+
+# NuGet
+*.nupkg
+*.snupkg
+packages/
+project.lock.json
+project.fragment.lock.json
+artifacts/
+
+# Bases de datos locales (SQLite temporal antes de migrar a Azure)
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Logs y resultados de pruebas
+Logs/
+logs/
+*.log
+TestResults/
+coverage/
+coverage.cobertura.xml
+*.trx
+
+# Secretos y configuración local sensible
+appsettings.Local.json
+secrets.json
+.env
+.env.*
+!.env.example
+
+# Sistema operativo
+.DS_Store
+Thumbs.db
+desktop.ini

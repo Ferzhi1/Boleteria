@@ -1,0 +1,35 @@
+services:
+  api:
+    image: concertticketing-api:latest
+    build:
+      context: .
+      dockerfile: src/Api/Dockerfile
+    ports:
+      - "5264:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      # Temporal SQLite hasta configurar la base de datos en Azure
+      ConnectionStrings__DefaultConnection: Data Source=/app/data/concertticketing.db
+      QrCode__SigningKey: ${QR_SIGNING_KEY:-concert-ticketing-dev-qr-signing-key-change-in-production}
+      HoldCleanup__IntervalSeconds: 30
+      SeedData__Enabled: "true"
+      Cors__AllowedOrigins__0: http://localhost:5273
+      Cors__AllowedOrigins__1: https://localhost:7225
+    volumes:
+      - api_data:/app/data
+
+  ui:
+    image: concertticketing-ui:latest
+    build:
+      context: .
+      dockerfile: src/UI/Dockerfile
+    ports:
+      - "5273:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Api__BaseUrl: http://localhost:5264
+    depends_on:
+      - api
+
+volumes:
+  api_data:

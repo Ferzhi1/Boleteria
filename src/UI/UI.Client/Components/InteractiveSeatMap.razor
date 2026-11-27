@@ -1,0 +1,163 @@
+@using UI.Client.Contracts
+
+<div class="seat-map-wrapper">
+    <div class="stage-banner text-center py-2 px-3 mb-4 rounded-3 fw-semibold text-uppercase">
+        Escenario
+    </div>
+
+    <div class="d-flex flex-wrap gap-3 justify-content-center mb-4 small">
+        <span class="d-inline-flex align-items-center gap-2">
+            <span class="legend-dot legend-available"></span> Disponible
+        </span>
+        <span class="d-inline-flex align-items-center gap-2">
+            <span class="legend-dot legend-selected"></span> Seleccionado
+        </span>
+        <span class="d-inline-flex align-items-center gap-2">
+            <span class="legend-dot legend-held"></span> Reservado (Hold)
+        </span>
+        <span class="d-inline-flex align-items-center gap-2">
+            <span class="legend-dot legend-sold"></span> Vendido
+        </span>
+    </div>
+
+    @if (Seats.Count == 0)
+    {
+        <div class="alert alert-light border text-center">
+            No hay asientos configurados para este concierto.
+        </div>
+    }
+    else
+    {
+        @foreach (var sectionGroup in GroupedSections)
+        {
+            <div class="card border-0 shadow-sm mb-3">
+                <div class="card-header bg-white d-flex justify-content-between align-items-center py-2">
+                    <div>
+                        <span class="fw-bold">@sectionGroup.SectionName</span>
+                        <span class="text-muted small ms-2">@sectionGroup.PriceLabel</span>
+                    </div>
+                    <span class="badge text-bg-light border">
+                        @sectionGroup.AvailableCount disponibles
+                    </span>
+                </div>
+                <div class="card-body">
+                    <div class="d-flex flex-column gap-2">
+                        @foreach (var rowGroup in sectionGroup.Rows)
+                        {
+                            <div class="d-flex align-items-center gap-2 flex-wrap">
+                                <span class="row-label text-muted fw-semibold small">Fila @rowGroup.RowName</span>
+                                <div class="d-flex flex-wrap gap-1">
+                                    @foreach (var seatItem in rowGroup.Seats)
+                                    {
+                                        var seat = seatItem.Seat;
+                                        var isSelected = SelectedSeatIds.Contains(seat.Id);
+                                        var isAvailable = string.Equals(seat.Status, "Available", StringComparison.OrdinalIgnoreCase);
+                                        var buttonDisabled = Disabled || !isAvailable;
+
+                                        <button type="button"
+                                                class="btn btn-sm seat-btn @GetSeatCssClass(seat.Status, isSelected)"
+                                                disabled="@buttonDisabled"
+                                                title="@seat.SeatDescription · @seat.PriceAmount.ToString("0.00") @seat.Currency (@seat.Status)"
+                                                @onclick="() => ToggleSeatAsync(seat.Id)">
+                                            @seatItem.SeatNumber
+                                        </button>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public IReadOnlyList<SeatDto> Seats { get; set; } = [];
+
+    [Parameter, EditorRequired]
+    public IReadOnlyList<TicketTierDto> Tiers { get; set; } = [];
+
+    [Parameter]
+    public IReadOnlyList<Guid> SelectedSeatIds { get; set; } = [];
+
+    [Parameter]
+    public EventCallback<Guid> OnSeatToggled { get; set; }
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    private IEnumerable<SectionViewModel> GroupedSections
+    {
+        get
+        {
+            var tierLookup = Tiers.ToDictionary(t => t.Id);
+
+            return Seats
+                .Select(ParseSeat)
+                .GroupBy(item => item.Seat.TicketTierId)
+                .OrderByDescending(g => tierLookup.TryGetValue(g.Key, out var tier) ? tier.PriceAmount : g.First().Seat.PriceAmount)
+                .Select(sectionGroup =>
+                {
+                    var sample = sectionGroup.First().Seat;
+                    var sectionName = tierLookup.TryGetValue(sectionGroup.Key, out var tier)
+                        ? tier.Name
+                        : sectionGroup.First().SectionName;
+
+                    var rows = sectionGroup
+                        .GroupBy(x => x.RowName)
+                        .OrderBy(r => r.Key, StringComparer.OrdinalIgnoreCase)
+                        .Select(r => new RowViewModel(
+                            r.Key,
+                            r.OrderBy(s => s.SeatNumber).ToList()))
+                        .ToList();
+
+                    return new SectionViewModel(
+                        sectionName,
+                        $"{sample.PriceAmount:0.00} {sample.Currency}",
+                        sectionGroup.Count(x => string.Equals(x.Seat.Status, "Available", StringComparison.OrdinalIgnoreCase)),
+                        rows);
+                });
+        }
+    }
+
+    private async Task ToggleSeatAsync(Guid seatId)
+    {
+        if (OnSeatToggled.HasDelegate)
+        {
+            await OnSeatToggled.InvokeAsync(seatId);
+        }
+    }
+
+    private static string GetSeatCssClass(string status, bool isSelected)
+    {
+        if (isSelected)
+        {
+            return "seat-selected";
+        }
+
+        return status switch
+        {
+            "Available" => "seat-available",
+            "Held" => "seat-held",
+            "Sold" => "seat-sold",
+            _ => "btn-outline-secondary"
+        };
+    }
+
+    private static ParsedSeat ParseSeat(SeatDto seat)
+    {
+        var parts = seat.SeatDescription.Split(" - ", StringSplitOptions.TrimEntries);
+        var sectionName = parts.Length > 0 ? parts[0] : "General";
+        var rowName = parts.Length > 1 ? parts[1].Replace("Fila ", string.Empty, StringComparison.OrdinalIgnoreCase) : "?";
+        var numberText = parts.Length > 2 ? parts[2].Replace("Asiento ", string.Empty, StringComparison.OrdinalIgnoreCase) : "0";
+        _ = int.TryParse(numberText, out var seatNumber);
+
+        return new ParsedSeat(seat, sectionName, rowName, seatNumber);
+    }
+
+    private sealed record ParsedSeat(SeatDto Seat, string SectionName, string RowName, int SeatNumber);
+    private sealed record RowViewModel(string RowName, IReadOnlyList<ParsedSeat> Seats);
+    private sealed record SectionViewModel(string SectionName, string PriceLabel, int AvailableCount, IReadOnlyList<RowViewModel> Rows);
+}

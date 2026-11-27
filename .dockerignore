@@ -1,0 +1,37 @@
+# Control de versiones y herramientas locales
+.git
+.gitignore
+.opencode
+.vs
+.vscode
+.idea
+
+# Artefactos de compilación y salidas locales
+**/bin/
+**/obj/
+**/out/
+**/publish/
+**/TestResults/
+**/coverage/
+
+# Bases de datos y logs locales
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.sqlite
+**/*.sqlite3
+**/*.log
+
+# Archivos de usuario y secretos locales
+**/*.user
+**/*.suo
+.env
+.env.*
+
+# Suites de pruebas y documentación de proyecto
+src/tests/
+PLAN.md
+memory.md
+AGENTS.md
+opencode.jsonc
+README.md

@@ -1,0 +1,371 @@
+@page "/concerts/{ConcertId:guid}"
+@rendermode InteractiveAuto
+@using UI.Client.Components
+@using UI.Client.Contracts
+@using UI.Client.Services
+@inject IConcertTicketingApiClient ApiClient
+@inject BookingStateContainer BookingState
+@inject ISeatHubClient SeatHubClient
+@inject NavigationManager Navigation
+@implements IAsyncDisposable
+
+<PageTitle>@(_concert?.Title ?? "Detalle de Concierto") · ConcertTicketing</PageTitle>
+
+@if (_loading)
+{
+    <div class="text-center py-5">
+        <div class="spinner-border text-primary" role="status"></div>
+        <p class="text-muted mt-2 mb-0">Cargando mapa de asientos...</p>
+    </div>
+}
+else if (_concert is null)
+{
+    <div class="alert alert-warning">
+        @(_errorMessage ?? "No se encontró el concierto solicitado.")
+    </div>
+    <a href="/concerts" class="btn btn-outline-primary">Volver a la cartelera</a>
+}
+else
+{
+    <div class="d-flex flex-column gap-4">
+        <div class="d-flex flex-wrap justify-content-between align-items-start gap-3">
+            <div>
+                <a href="/concerts" class="text-decoration-none small">&larr; Volver a cartelera</a>
+                <h1 class="h2 fw-bold mt-1 mb-1">@_concert.Title</h1>
+                <div class="d-flex flex-wrap gap-2 align-items-center text-muted small">
+                    <span class="fw-semibold text-primary">@_concert.ArtistName</span>
+                    <span>·</span>
+                    <span>@_concert.EventDateUtc.ToLocalTime().ToString("dddd dd MMM yyyy · HH:mm")</span>
+                    <span>·</span>
+                    <span class="badge text-bg-success">@_concert.Status</span>
+                    @if (_signalRConnected)
+                    {
+                        <span class="badge text-bg-light border text-success">En vivo</span>
+                    }
+                </div>
+                <p class="text-muted mt-2 mb-0">@_concert.Description</p>
+            </div>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(_errorMessage))
+        {
+            <div class="alert alert-danger" role="alert">
+                @_errorMessage
+            </div>
+        }
+
+        @if (!string.IsNullOrWhiteSpace(_infoMessage))
+        {
+            <div class="alert alert-info" role="alert">
+                @_infoMessage
+            </div>
+        }
+
+        <div class="row g-4">
+            <div class="col-lg-8">
+                <InteractiveSeatMap Seats="_seats"
+                                    Tiers="_concert.TicketTiers"
+                                    SelectedSeatIds="BookingState.SelectedSeatIds"
+                                    OnSeatToggled="HandleSeatToggled"
+                                    Disabled="_holding" />
+            </div>
+
+            <div class="col-lg-4">
+                <div class="card border-0 shadow-sm sticky-top" style="top: 4.5rem;">
+                    <div class="card-header bg-white fw-bold">
+                        Tu selección
+                    </div>
+                    <div class="card-body d-flex flex-column gap-3">
+                        @if (BookingState.CurrentCustomer is null)
+                        {
+                            <div class="alert alert-info small mb-0">
+                                Para reservar asientos necesitas un cliente activo.
+                                <a href="/register" class="alert-link d-block mt-1">Registrar o cargar cliente &rarr;</a>
+                            </div>
+                        }
+
+                        @if (SelectedSeats.Count == 0)
+                        {
+                            <p class="text-muted small mb-0">
+                                Selecciona hasta @BookingStateContainer.MaxSeatsPerHold asientos disponibles en el mapa.
+                            </p>
+                        }
+                        else
+                        {
+                            <ul class="list-group list-group-flush">
+                                @foreach (var seat in SelectedSeats)
+                                {
+                                    <li class="list-group-item px-0 d-flex justify-content-between align-items-center small">
+                                        <span>@seat.SeatDescription</span>
+                                        <span class="fw-semibold">@seat.PriceAmount.ToString("0.00") @seat.Currency</span>
+                                    </li>
+                                }
+                            </ul>
+
+                            <div class="d-flex justify-content-between fw-bold border-top pt-2">
+                                <span>Total (@SelectedSeats.Count/@BookingStateContainer.MaxSeatsPerHold)</span>
+                                <span>@SelectedTotal.ToString("0.00") @SelectedCurrency</span>
+                            </div>
+
+                            <div class="d-grid gap-2">
+                                <button type="button"
+                                        class="btn btn-primary"
+                                        disabled="@(_holding || BookingState.CurrentCustomer is null)"
+                                        @onclick="HoldSelectedSeatsAsync">
+                                    @(_holding ? "Reservando..." : "Reservar asientos (10 min)")
+                                </button>
+                                <button type="button"
+                                        class="btn btn-outline-secondary btn-sm"
+                                        disabled="@_holding"
+                                        @onclick="BookingState.ClearSelection">
+                                    Limpiar selección
+                                </button>
+                            </div>
+                        }
+
+                        @if (BookingState.ActiveHold is { } activeHold && activeHold.ConcertId == ConcertId)
+                        {
+                            <div class="border-top pt-3">
+                                <div class="small text-success fw-semibold mb-2">
+                                    Tienes @activeHold.SeatIds.Count asiento(s) bloqueado(s).
+                                </div>
+                                <button type="button" class="btn btn-success w-100" @onclick="GoToCheckout">
+                                    Continuar al Checkout
+                                </button>
+                            </div>
+                        }
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter]
+    public Guid ConcertId { get; set; }
+
+    private ConcertDto? _concert;
+    private List<SeatDto> _seats = [];
+    private bool _loading = true;
+    private bool _holding;
+    private bool _signalRConnected;
+    private string? _errorMessage;
+    private string? _infoMessage;
+
+    private IReadOnlyList<SeatDto> SelectedSeats =>
+        _seats.Where(s => BookingState.SelectedSeatIds.Contains(s.Id)).ToList();
+
+    private decimal SelectedTotal => SelectedSeats.Sum(s => s.PriceAmount);
+    private string SelectedCurrency => SelectedSeats.FirstOrDefault()?.Currency ?? "USD";
+
+    protected override void OnInitialized()
+    {
+        BookingState.OnChange += HandleBookingStateChanged;
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        BookingState.SetActiveConcert(ConcertId);
+        await LoadConcertDataAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || !RendererInfo.IsInteractive)
+        {
+            return;
+        }
+
+        await ConnectSignalRAsync();
+    }
+
+    private async Task LoadConcertDataAsync()
+    {
+        _loading = true;
+        _errorMessage = null;
+
+        try
+        {
+            _concert = await ApiClient.GetConcertByIdAsync(ConcertId);
+            var seats = await ApiClient.GetConcertSeatsAsync(ConcertId);
+            _seats = seats.ToList();
+        }
+        catch (ApiException ex)
+        {
+            _errorMessage = ex.Detail;
+        }
+        catch (Exception)
+        {
+            _errorMessage = "No se pudo cargar la información del concierto.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task ConnectSignalRAsync()
+    {
+        SeatHubClient.OnSeatHeld += HandleSeatHeldAsync;
+        SeatHubClient.OnSeatReleased += HandleSeatReleasedAsync;
+        SeatHubClient.OnSeatSold += HandleSeatSoldAsync;
+        SeatHubClient.OnReconnected += HandleSignalRReconnectedAsync;
+
+        try
+        {
+            await SeatHubClient.ConnectToConcertAsync(ConcertId);
+            _signalRConnected = true;
+            StateHasChanged();
+        }
+        catch
+        {
+            _signalRConnected = false;
+        }
+    }
+
+    private void HandleSeatToggled(Guid seatId)
+    {
+        _errorMessage = null;
+        _infoMessage = null;
+
+        if (!BookingState.ToggleSeatSelection(seatId))
+        {
+            _infoMessage = $"Solo puedes seleccionar hasta {BookingStateContainer.MaxSeatsPerHold} asientos por reserva.";
+        }
+    }
+
+    private async Task HoldSelectedSeatsAsync()
+    {
+        if (BookingState.CurrentCustomer is not { } customer || BookingState.SelectedSeatIds.Count == 0)
+        {
+            return;
+        }
+
+        _holding = true;
+        _errorMessage = null;
+        _infoMessage = null;
+
+        try
+        {
+            var hold = await ApiClient.HoldSeatsAsync(ConcertId, customer.Id, BookingState.SelectedSeatIds);
+            BookingState.SetActiveHold(hold);
+            BookingState.ClearSelection();
+            UpdateSeatsStatus(hold.SeatIds, "Held");
+            Navigation.NavigateTo("/checkout");
+        }
+        catch (ApiException ex)
+        {
+            _errorMessage = ex.Detail;
+            await RefreshSeatsAsync();
+        }
+        catch (Exception)
+        {
+            _errorMessage = "Ocurrió un error al intentar reservar los asientos.";
+        }
+        finally
+        {
+            _holding = false;
+        }
+    }
+
+    private Task HandleSeatHeldAsync(SeatHeldNotification notification)
+    {
+        if (notification.ConcertId != ConcertId)
+        {
+            return Task.CompletedTask;
+        }
+
+        return InvokeAsync(() =>
+        {
+            UpdateSeatsStatus(notification.SeatIds, "Held");
+            if (BookingState.ActiveHold?.Id != notification.SeatHoldId)
+            {
+                BookingState.RemoveSeatsFromSelection(notification.SeatIds);
+            }
+
+            StateHasChanged();
+        });
+    }
+
+    private Task HandleSeatReleasedAsync(SeatReleasedNotification notification)
+    {
+        if (notification.ConcertId != ConcertId)
+        {
+            return Task.CompletedTask;
+        }
+
+        return InvokeAsync(() =>
+        {
+            UpdateSeatsStatus(notification.SeatIds, "Available");
+            StateHasChanged();
+        });
+    }
+
+    private Task HandleSeatSoldAsync(SeatSoldNotification notification)
+    {
+        if (notification.ConcertId != ConcertId)
+        {
+            return Task.CompletedTask;
+        }
+
+        return InvokeAsync(() =>
+        {
+            UpdateSeatsStatus(notification.SeatIds, "Sold");
+            BookingState.RemoveSeatsFromSelection(notification.SeatIds);
+            StateHasChanged();
+        });
+    }
+
+    private async Task HandleSignalRReconnectedAsync()
+    {
+        await InvokeAsync(async () =>
+        {
+            await RefreshSeatsAsync();
+            _signalRConnected = true;
+            StateHasChanged();
+        });
+    }
+
+    private async Task RefreshSeatsAsync()
+    {
+        try
+        {
+            var seats = await ApiClient.GetConcertSeatsAsync(ConcertId);
+            _seats = seats.ToList();
+        }
+        catch
+        {
+            // Mantener estado actual si falla el refresco silencioso.
+        }
+    }
+
+    private void UpdateSeatsStatus(IEnumerable<Guid> seatIds, string newStatus)
+    {
+        var idSet = seatIds.ToHashSet();
+        for (var i = 0; i < _seats.Count; i++)
+        {
+            if (idSet.Contains(_seats[i].Id))
+            {
+                _seats[i] = _seats[i] with { Status = newStatus };
+            }
+        }
+    }
+
+    private void HandleBookingStateChanged()
+    {
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void GoToCheckout() => Navigation.NavigateTo("/checkout");
+
+    public async ValueTask DisposeAsync()
+    {
+        BookingState.OnChange -= HandleBookingStateChanged;
+        SeatHubClient.OnSeatHeld -= HandleSeatHeldAsync;
+        SeatHubClient.OnSeatReleased -= HandleSeatReleasedAsync;
+        SeatHubClient.OnSeatSold -= HandleSeatSoldAsync;
+        SeatHubClient.OnReconnected -= HandleSignalRReconnectedAsync;
+        await SeatHubClient.DisconnectAsync();
+    }
+}

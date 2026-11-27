@@ -1,0 +1,28 @@
+@Api_HostAddress = http://localhost:5264
+
+GET {{Api_HostAddress}}/openapi/v1.json
+Accept: application/json
+
+###
+
+GET {{Api_HostAddress}}/api/concerts
+Accept: application/json
+
+###
+
+POST {{Api_HostAddress}}/api/customers
+Content-Type: application/json
+
+{
+  "firstName": "Ana",
+  "lastName": "García",
+  "email": "ana.garcia@example.com",
+  "phoneNumber": "+525512345678"
+}
+
+###
+
+POST {{Api_HostAddress}}/api/holds/release-expired
+Accept: application/json
+
+###

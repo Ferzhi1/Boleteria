@@ -1,0 +1,185 @@
+@page "/register"
+@rendermode InteractiveAuto
+@using UI.Client.Components.Validation
+@using UI.Client.Contracts
+@using UI.Client.Services
+@inject IConcertTicketingApiClient ApiClient
+@inject BookingStateContainer BookingState
+
+<PageTitle>Registro de Cliente · ConcertTicketing</PageTitle>
+
+<div class="row g-4">
+    <div class="col-lg-7">
+        <div class="card border-0 shadow-sm">
+            <div class="card-header bg-white fw-bold">
+                Crear nuevo cliente
+            </div>
+            <div class="card-body">
+                @if (!string.IsNullOrWhiteSpace(_registerError))
+                {
+                    <div class="alert alert-danger" role="alert">
+                        @_registerError
+                    </div>
+                }
+
+                @if (_registeredCustomer is not null)
+                {
+                    <div class="alert alert-success" role="alert">
+                        <div class="fw-bold">Cliente activo: @_registeredCustomer.FullName</div>
+                        <div class="small">ID: <code>@_registeredCustomer.Id</code> · @_registeredCustomer.Email</div>
+                        <div class="mt-2 d-flex gap-2">
+                            <a href="/concerts" class="btn btn-sm btn-success">Ir a cartelera</a>
+                            <a href="/tickets" class="btn btn-sm btn-outline-success">Mis boletos</a>
+                        </div>
+                    </div>
+                }
+
+                <EditForm Model="_model" OnValidSubmit="HandleRegisterAsync">
+                    <FluentValidator @ref="_validator" />
+                    <ValidationSummary class="text-danger small" />
+
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label class="form-label fw-semibold" for="firstName">Nombre</label>
+                            <InputText id="firstName" class="form-control" @bind-Value="_model.FirstName" />
+                            <ValidationMessage For="() => _model.FirstName" class="text-danger small" />
+                        </div>
+
+                        <div class="col-md-6">
+                            <label class="form-label fw-semibold" for="lastName">Apellido</label>
+                            <InputText id="lastName" class="form-control" @bind-Value="_model.LastName" />
+                            <ValidationMessage For="() => _model.LastName" class="text-danger small" />
+                        </div>
+
+                        <div class="col-md-7">
+                            <label class="form-label fw-semibold" for="email">Correo electrónico</label>
+                            <InputText id="email" type="email" class="form-control" @bind-Value="_model.Email" />
+                            <ValidationMessage For="() => _model.Email" class="text-danger small" />
+                        </div>
+
+                        <div class="col-md-5">
+                            <label class="form-label fw-semibold" for="phoneNumber">Teléfono</label>
+                            <InputText id="phoneNumber" class="form-control" @bind-Value="_model.PhoneNumber" />
+                            <ValidationMessage For="() => _model.PhoneNumber" class="text-danger small" />
+                        </div>
+                    </div>
+
+                    <div class="mt-4">
+                        <button type="submit" class="btn btn-primary" disabled="@_submitting">
+                            @(_submitting ? "Registrando..." : "Registrar y activar cliente")
+                        </button>
+                    </div>
+                </EditForm>
+            </div>
+        </div>
+    </div>
+
+    <div class="col-lg-5">
+        <div class="card border-0 shadow-sm">
+            <div class="card-header bg-white fw-bold">
+                Cargar cliente existente
+            </div>
+            <div class="card-body d-flex flex-column gap-3">
+                <p class="small text-muted mb-0">
+                    Si ya cuentas con un identificador de cliente, cárgalo para continuar comprando o revisar tus boletos.
+                </p>
+
+                @if (!string.IsNullOrWhiteSpace(_lookupError))
+                {
+                    <div class="alert alert-danger small mb-0" role="alert">
+                        @_lookupError
+                    </div>
+                }
+
+                <div>
+                    <label class="form-label small fw-semibold" for="existingCustomerId">ID de Cliente (GUID)</label>
+                    <input id="existingCustomerId"
+                           class="form-control font-monospace"
+                           placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                           @bind="_existingCustomerId" />
+                </div>
+
+                <button type="button" class="btn btn-outline-primary" disabled="@_loadingProfile" @onclick="LoadExistingCustomerAsync">
+                    @(_loadingProfile ? "Cargando..." : "Cargar perfil")
+                </button>
+            </div>
+        </div>
+    </div>
+</div>
+
+@code {
+    private readonly RegisterCustomerModel _model = new();
+    private FluentValidator? _validator;
+    private CustomerDto? _registeredCustomer;
+    private string _existingCustomerId = string.Empty;
+    private bool _submitting;
+    private bool _loadingProfile;
+    private string? _registerError;
+    private string? _lookupError;
+
+    protected override void OnInitialized()
+    {
+        _registeredCustomer = BookingState.CurrentCustomer;
+    }
+
+    private async Task HandleRegisterAsync()
+    {
+        _submitting = true;
+        _registerError = null;
+
+        try
+        {
+            var customerId = await ApiClient.RegisterCustomerAsync(_model);
+            var profile = await ApiClient.GetCustomerProfileAsync(customerId);
+            BookingState.SetCustomer(profile);
+            _registeredCustomer = profile;
+        }
+        catch (ApiException ex)
+        {
+            _registerError = ex.Detail;
+            if (ex.Errors.Count > 0)
+            {
+                _validator?.DisplayServerErrors(ex.Errors);
+            }
+        }
+        catch (Exception)
+        {
+            _registerError = "No se pudo completar el registro en este momento.";
+        }
+        finally
+        {
+            _submitting = false;
+        }
+    }
+
+    private async Task LoadExistingCustomerAsync()
+    {
+        _lookupError = null;
+        if (!Guid.TryParse(_existingCustomerId.Trim(), out var customerId) || customerId == Guid.Empty)
+        {
+            _lookupError = "Ingresa un identificador GUID válido.";
+            return;
+        }
+
+        _loadingProfile = true;
+
+        try
+        {
+            var profile = await ApiClient.GetCustomerProfileAsync(customerId);
+            BookingState.SetCustomer(profile);
+            _registeredCustomer = profile;
+        }
+        catch (ApiException ex)
+        {
+            _lookupError = ex.Detail;
+        }
+        catch (Exception)
+        {
+            _lookupError = "No se pudo consultar el perfil del cliente.";
+        }
+        finally
+        {
+            _loadingProfile = false;
+        }
+    }
+}

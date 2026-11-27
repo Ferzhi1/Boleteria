@@ -1,0 +1,226 @@
+@page "/checkout"
+@rendermode InteractiveAuto
+@using UI.Client.Components.Validation
+@using UI.Client.Contracts
+@using UI.Client.Services
+@inject IConcertTicketingApiClient ApiClient
+@inject BookingStateContainer BookingState
+@inject NavigationManager Navigation
+@implements IDisposable
+
+<PageTitle>Checkout · ConcertTicketing</PageTitle>
+
+<div class="d-flex flex-column gap-4" style="max-width: 780px;">
+    <div>
+        <h1 class="h2 fw-bold mb-1">Checkout y Pago</h1>
+        <p class="text-muted mb-0">Confirma tu orden y completa el pago antes de que expire tu reserva temporal.</p>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_errorMessage))
+    {
+        <div class="alert alert-danger" role="alert">
+            @_errorMessage
+        </div>
+    }
+
+    @if (_paidOrder is not null)
+    {
+        <div class="card border-success shadow-sm">
+            <div class="card-body p-4">
+                <span class="badge text-bg-success mb-2">Pago confirmado</span>
+                <h2 class="h4 fw-bold mb-2">¡Tus boletos fueron emitidos!</h2>
+                <p class="text-muted">
+                    Orden <code>@_paidOrder.Id</code> pagada por
+                    <strong>@_paidOrder.TotalAmount.ToString("0.00") @_paidOrder.Currency</strong>.
+                </p>
+
+                <ul class="list-group list-group-flush mb-3">
+                    @foreach (var item in _paidOrder.Items)
+                    {
+                        <li class="list-group-item px-0 d-flex justify-content-between">
+                            <span>@item.SeatDescription</span>
+                            <span class="fw-semibold">@item.UnitPriceAmount.ToString("0.00") @item.Currency</span>
+                        </li>
+                    }
+                </ul>
+
+                <div class="d-flex flex-wrap gap-2">
+                    <button type="button" class="btn btn-primary" @onclick="GoToTickets">
+                        Ver mis boletos (QR)
+                    </button>
+                    <a href="/concerts" class="btn btn-outline-secondary">Explorar más conciertos</a>
+                </div>
+            </div>
+        </div>
+    }
+    else if (BookingState.ActiveHold is null && BookingState.CurrentOrder is null)
+    {
+        <div class="card border-0 shadow-sm">
+            <div class="card-body text-center py-5">
+                <h2 class="h5 fw-semibold">No tienes una reserva activa</h2>
+                <p class="text-muted">Selecciona asientos en algún concierto para iniciar tu compra.</p>
+                <a href="/concerts" class="btn btn-primary">Ir a cartelera</a>
+            </div>
+        </div>
+    }
+    else
+    {
+        @if (BookingState.ActiveHold is { } hold)
+        {
+            <div class="card border-0 shadow-sm">
+                <div class="card-header bg-white fw-bold d-flex justify-content-between align-items-center">
+                    <span>Reserva temporal</span>
+                    <span class="badge text-bg-warning">Expira @hold.ExpiresAtUtc.ToLocalTime().ToString("HH:mm:ss")</span>
+                </div>
+                <div class="card-body">
+                    <p class="small text-muted mb-2">
+                        Hold ID: <code>@hold.Id</code> · Asientos reservados: <strong>@hold.SeatIds.Count</strong>
+                    </p>
+
+                    @if (BookingState.CurrentOrder is null)
+                    {
+                        <button type="button"
+                                class="btn btn-primary"
+                                disabled="@_busy"
+                                @onclick="CreateOrderAsync">
+                            @(_busy ? "Creando orden..." : "Crear orden de pago")
+                        </button>
+                    }
+                </div>
+            </div>
+        }
+
+        @if (BookingState.CurrentOrder is { } order)
+        {
+            <div class="card border-0 shadow-sm">
+                <div class="card-header bg-white fw-bold d-flex justify-content-between align-items-center">
+                    <span>Resumen de la orden</span>
+                    <span class="badge text-bg-info">@order.Status</span>
+                </div>
+                <div class="card-body d-flex flex-column gap-3">
+                    <ul class="list-group list-group-flush">
+                        @foreach (var item in order.Items)
+                        {
+                            <li class="list-group-item px-0 d-flex justify-content-between">
+                                <span>@item.SeatDescription</span>
+                                <span class="fw-semibold">@item.UnitPriceAmount.ToString("0.00") @item.Currency</span>
+                            </li>
+                        }
+                    </ul>
+
+                    <div class="d-flex justify-content-between fw-bold fs-5 border-top pt-2">
+                        <span>Total a pagar</span>
+                        <span>@order.TotalAmount.ToString("0.00") @order.Currency</span>
+                    </div>
+
+                    <EditForm Model="_paymentModel" OnValidSubmit="PayOrderAsync">
+                        <FluentValidator @ref="_validator" />
+                        <ValidationSummary class="text-danger small" />
+
+                        <div class="mb-3">
+                            <label class="form-label fw-semibold" for="paymentToken">Token de método de pago</label>
+                            <InputText id="paymentToken" class="form-control" @bind-Value="_paymentModel.PaymentMethodToken" />
+                            <div class="form-text">
+                                Usa <code>tok_visa_dev</code> o cualquier token no vacío para la pasarela de desarrollo.
+                            </div>
+                            <ValidationMessage For="() => _paymentModel.PaymentMethodToken" class="text-danger small" />
+                        </div>
+
+                        <button type="submit" class="btn btn-success btn-lg w-100" disabled="@_busy">
+                            @(_busy ? "Procesando pago..." : $"Pagar {order.TotalAmount:0.00} {order.Currency}")
+                        </button>
+                    </EditForm>
+                </div>
+            </div>
+        }
+    }
+</div>
+
+@code {
+    private readonly PaymentFormModel _paymentModel = new();
+    private FluentValidator? _validator;
+    private OrderDto? _paidOrder;
+    private bool _busy;
+    private string? _errorMessage;
+
+    protected override void OnInitialized()
+    {
+        BookingState.OnChange += HandleStateChanged;
+    }
+
+    private async Task CreateOrderAsync()
+    {
+        if (BookingState.ActiveHold is not { } hold)
+        {
+            return;
+        }
+
+        _busy = true;
+        _errorMessage = null;
+
+        try
+        {
+            var order = await ApiClient.CreateOrderFromHoldAsync(hold.Id);
+            BookingState.SetCurrentOrder(order);
+        }
+        catch (ApiException ex)
+        {
+            _errorMessage = ex.Detail;
+        }
+        catch (Exception)
+        {
+            _errorMessage = "No se pudo generar la orden desde la reserva.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task PayOrderAsync()
+    {
+        if (BookingState.CurrentOrder is not { } order)
+        {
+            return;
+        }
+
+        _busy = true;
+        _errorMessage = null;
+
+        try
+        {
+            var paid = await ApiClient.PayOrderAsync(order.Id, _paymentModel.PaymentMethodToken);
+            _paidOrder = paid;
+            BookingState.ClearHold();
+            BookingState.ClearSelection();
+        }
+        catch (ApiException ex)
+        {
+            _errorMessage = ex.Detail;
+            if (ex.Errors.Count > 0)
+            {
+                _validator?.DisplayServerErrors(ex.Errors);
+            }
+        }
+        catch (Exception)
+        {
+            _errorMessage = "No se pudo procesar el pago en este momento.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void HandleStateChanged()
+    {
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void GoToTickets() => Navigation.NavigateTo("/tickets");
+
+    public void Dispose()
+    {
+        BookingState.OnChange -= HandleStateChanged;
+    }
+}

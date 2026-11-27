@@ -1,0 +1,172 @@
+@page "/tickets"
+@rendermode InteractiveAuto
+@using UI.Client.Contracts
+@using UI.Client.Services
+@inject IConcertTicketingApiClient ApiClient
+@inject BookingStateContainer BookingState
+
+<PageTitle>Mis Boletos · ConcertTicketing</PageTitle>
+
+<div class="d-flex flex-column gap-4">
+    <div>
+        <h1 class="h2 fw-bold mb-1">Billetera de Boletos</h1>
+        <p class="text-muted mb-0">Consulta tus boletos emitidos y su código QR de acceso.</p>
+    </div>
+
+    <div class="card border-0 shadow-sm">
+        <div class="card-body">
+            <div class="row g-3 align-items-end">
+                <div class="col-md-8">
+                    <label class="form-label small fw-semibold" for="customerIdInput">ID del Cliente</label>
+                    <input id="customerIdInput"
+                           class="form-control font-monospace"
+                           placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                           @bind="_customerIdInput" />
+                </div>
+                <div class="col-md-4 d-flex gap-2">
+                    <button type="button" class="btn btn-primary flex-grow-1" @onclick="LoadTicketsFromInputAsync" disabled="@_loading">
+                        Buscar boletos
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(_errorMessage))
+    {
+        <div class="alert alert-danger" role="alert">
+            @_errorMessage
+        </div>
+    }
+
+    @if (_loading)
+    {
+        <div class="text-center py-5">
+            <div class="spinner-border text-primary" role="status"></div>
+            <p class="text-muted mt-2 mb-0">Cargando boletos...</p>
+        </div>
+    }
+    else if (_tickets.Count == 0)
+    {
+        <div class="card border-0 shadow-sm">
+            <div class="card-body text-center py-5">
+                <h2 class="h5 fw-semibold">No hay boletos para mostrar</h2>
+                <p class="text-muted mb-3">
+                    @(BookingState.CurrentCustomer is null
+                        ? "Registra o carga un cliente e ingresa su ID para ver sus boletos."
+                        : "Aún no tienes boletos emitidos para esta cuenta.")
+                </p>
+                <a href="/concerts" class="btn btn-outline-primary">Explorar conciertos</a>
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="row g-4">
+            @foreach (var ticket in _tickets)
+            {
+                <div class="col-md-6">
+                    <div class="card border-0 shadow-sm h-100 ticket-card">
+                        <div class="card-header bg-dark text-white d-flex justify-content-between align-items-center">
+                            <span class="font-monospace small fw-bold">@ticket.SerialNumber</span>
+                            <span class="badge text-bg-success">@ticket.Status</span>
+                        </div>
+                        <div class="card-body d-flex flex-column gap-3">
+                            <div>
+                                <div class="text-muted small">Asiento</div>
+                                <div class="fw-bold">@ticket.SeatDescription</div>
+                            </div>
+
+                            <div class="d-flex justify-content-between small">
+                                <span>Precio pagado</span>
+                                <span class="fw-semibold">@ticket.PriceAmount.ToString("0.00") @ticket.Currency</span>
+                            </div>
+
+                            <div class="qr-box p-3 rounded-3 bg-light border text-center">
+                                <div class="qr-matrix mx-auto mb-2" aria-label="Representación QR">
+                                    @for (var cell = 0; cell < 25; cell++)
+                                    {
+                                        var filled = IsQrCellFilled(ticket.QrCodePayload, cell);
+                                        <span class="qr-cell @(filled ? "filled" : string.Empty)"></span>
+                                    }
+                                </div>
+                                <div class="small text-muted mb-1">Payload QR firmado</div>
+                                <code class="small d-block text-break">@ticket.QrCodePayload</code>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    private IReadOnlyList<TicketDto> _tickets = [];
+    private string _customerIdInput = string.Empty;
+    private bool _loading;
+    private string? _errorMessage;
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (BookingState.CurrentCustomer is { } customer)
+        {
+            _customerIdInput = customer.Id.ToString();
+            await LoadTicketsAsync(customer.Id);
+        }
+    }
+
+    private async Task LoadTicketsFromInputAsync()
+    {
+        _errorMessage = null;
+        if (!Guid.TryParse(_customerIdInput.Trim(), out var customerId) || customerId == Guid.Empty)
+        {
+            _errorMessage = "Ingresa un identificador de cliente (GUID) válido.";
+            return;
+        }
+
+        await LoadTicketsAsync(customerId);
+    }
+
+    private async Task LoadTicketsAsync(Guid customerId)
+    {
+        _loading = true;
+        _errorMessage = null;
+
+        try
+        {
+            _tickets = await ApiClient.GetCustomerTicketsAsync(customerId);
+        }
+        catch (ApiException ex)
+        {
+            _errorMessage = ex.Detail;
+        }
+        catch (Exception)
+        {
+            _errorMessage = "No se pudieron obtener los boletos del cliente.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private static bool IsQrCellFilled(string payload, int cellIndex)
+    {
+        if (string.IsNullOrEmpty(payload))
+        {
+            return cellIndex % 2 == 0;
+        }
+
+        // Patrón determinista visual basado en el payload firmado (esquinas estilo QR + hash de caracteres).
+        var row = cellIndex / 5;
+        var col = cellIndex % 5;
+        if ((row == 0 && col == 0) || (row == 0 && col == 4) || (row == 4 && col == 0))
+        {
+            return true;
+        }
+
+        var ch = payload[cellIndex % payload.Length];
+        return ((ch + cellIndex) % 2) == 0;
+    }
+}

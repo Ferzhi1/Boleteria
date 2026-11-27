@@ -1,0 +1,35 @@
+@using UI.Client.Services
+@inject BookingStateContainer BookingState
+@implements IDisposable
+
+<div class="d-flex align-items-center gap-2 small">
+    @if (BookingState.CurrentCustomer is { } customer)
+    {
+        <span class="badge rounded-pill text-bg-success-subtle text-success-emphasis border border-success-subtle px-3 py-2">
+            Cliente activo: <strong>@customer.FullName</strong>
+        </span>
+        <a href="/tickets" class="btn btn-sm btn-outline-secondary">Mis boletos</a>
+    }
+    else
+    {
+        <span class="text-muted">Sin cliente activo</span>
+        <a href="/register" class="btn btn-sm btn-outline-primary">Registrar / Cargar cliente</a>
+    }
+</div>
+
+@code {
+    protected override void OnInitialized()
+    {
+        BookingState.OnChange += HandleStateChanged;
+    }
+
+    private void HandleStateChanged()
+    {
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    public void Dispose()
+    {
+        BookingState.OnChange -= HandleStateChanged;
+    }
+}
